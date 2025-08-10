@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Mini FPS - Three.js</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <style>
+    html,body { height:100%; margin:0; overflow:hidden; background:#111; color:#ddd; font-family: Arial, sans-serif; }
+    #hud {
+      position: absolute; left: 10px; top: 10px; z-index: 10;
+      background: rgba(0,0,0,0.25); padding:8px 10px; border-radius:6px;
+      backdrop-filter: blur(4px);
+    }
+    #crosshair {
+      position: absolute; left:50%; top:50%; transform: translate(-50%,-50%);
+      width:12px; height:12px; z-index:9; pointer-events:none;
+    }
+    #crosshair:before, #crosshair:after {
+      content:''; position:absolute; left:50%; top:50%; width:2px; height:12px; background:#fff; transform:translate(-50%,-50%);
+    }
+    #crosshair:after { transform: translate(-50%,-50%) rotate(90deg); }
+    #instructions {
+      position: absolute; right: 10px; top: 10px; padding:8px 10px; background: rgba(0,0,0,0.25); border-radius:6px;
+    }
+    button { cursor:pointer; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    Health: <span id="health">100</span> &nbsp;|&nbsp; Score: <span id="score">0</span> &nbsp;|&nbsp; Ammo: <span id="ammo">10</span>
+  </div>
+  <div id="instructions">Click to play. WASD to move. Mouse to look. Left click to shoot.</div>
+  <div id="crosshair"></div>
+
+  <script type="module">
+    import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.module.js';
+    import { PointerLockControls } from 'https://cdn.jsdelivr.net/npm/three@0.152.2/examples/jsm/controls/PointerLockControls.js';
+
+    let camera, scene, renderer, controls;
+    let move = { forward:0, back:0, left:0, right:0 };
+    let velocity = new THREE.Vector3();
+    let clock = new THREE.Clock();
+    let raycaster = new THREE.Raycaster();
+    let objects = [];
+    let enemies = [];
+    let score = 0;
+    let health = 100;
+    let ammo = 10;
+    const MAX_AMMO = 10;
+    const RELOAD_TIME = 1.2; // seconds
+    let reloading = false;
+
+    init();
+    animate();
+
+    function init(){
+      // renderer
+      renderer = new THREE.WebGLRenderer({ antialias:true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(window.devicePixelRatio);
+      document.body.appendChild(renderer.domElement);
+
+      // scene + fog
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x87ceeb); // sky-like
+      scene.fog = new THREE.Fog(0x87ceeb, 20, 200);
+
+      // camera
+      camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+      camera.position.set(0, 1.6, 5);
+
+      // lights
+      const hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 0.8);
+      hemi.position.set(0, 50, 0);
+      scene.add(hemi);
+      const dir = new THREE.DirectionalLight(0xffffff, 0.6);
+      dir.position.set(-10,20,10);
+      scene.add(dir);
+
+      // ground
+      const groundMat = new THREE.MeshStandardMaterial({ color: 0x2b7a3b });
+      const ground = new THREE.Mesh(new THREE.BoxGeometry(100, 1, 100), groundMat);
+      ground.position.y = -0.5;
+      ground.receiveShadow = true;
+      scene.add(ground);
+      objects.push(ground);
+
+      // simple walls (for feel)
+      const wallMat = new THREE.MeshStandardMaterial({ color: 0x8b5a2b });
+      const wall1 = new THREE.Mesh(new THREE.BoxGeometry(100, 6, 1), wallMat);
+      wall1.position.set(0, 3, -50);
+      scene.add(wall1); objects.push(wall1);
+      const wall2 = wall1.clone(); wall2.position.set(0,3,50); scene.add(wall2); objects.push(wall2);
+
+      // spawn some boxes (cover / enemies)
+      const boxGeo = new THREE.BoxGeometry(1.2, 1.2, 1.2);
+      for(let i=0;i<12;i++){
+        const m = new THREE.Mesh(boxGeo, new THREE.MeshStandardMaterial({ color: 0x4444aa }));
+        m.position.set((Math.random()-0.5)*60, 0.6, (Math.random()-0.5)*60);
+        scene.add(m);
+        objects.push(m);
+      }
+
+      // spawn enemies (red cubes)
+      const enemyGeo = new THREE.BoxGeometry(1,1.8,1);
+      for(let i=0;i<6;i++){
+        spawnEnemy(enemyGeo);
+      }
+
+      // controls
+      controls = new PointerLockControls(camera, document.body);
+      document.addEventListener('click', () => {
+        if (!controls.isLocked) controls.lock();
+      });
+      controls.addEventListener('lock', () => {
+        document.getElementById('instructions').style.display = 'none';
+      });
+      controls.addEventListener('unlock', () => {
+        document.getElementById('instructions').style.display = '';
+      });
+      scene.add(controls.getObject());
+
+      // input
+      document.addEventListener('keydown', onKeyDown);
+      document.addEventListener('keyup', onKeyUp);
+      window.addEventListener('resize', onWindowResize);
+
+      // shooting
+      document.addEventListener('mousedown', onMouseDown);
+
+      updateHUD();
+    }
+
+    function spawnEnemy(geo){
+      const mat = new THREE.MeshStandardMaterial({ color: 0xaa2222 });
+      const enemy = new THREE.Mesh(geo, mat);
+      enemy.position.set((Math.random()-0.5)*50, 0.9, (Math.random()-0.5)*50);
+      enemy.userData = { hp: 30, alive: true, speed: 1 + Math.random()*0.8 };
+      scene.add(enemy);
+      enemies.push(enemy);
+    }
+
+    function onKeyDown(e){
+      switch(e.code){
+        case 'KeyW': move.forward = 1; break;
+        case 'KeyS': move.back = 1; break;
+        case 'KeyA': move.left = 1; break;
+        case 'KeyD': move.right = 1; break;
+        case 'KeyR': tryReload(); break;
+      }
+    }
+    function onKeyUp(e){
+      switch(e.code){
+        case 'KeyW': move.forward = 0; break;
+        case 'KeyS': move.back = 0; break;
+        case 'KeyA': move.left = 0; break;
+        case 'KeyD': move.right = 0; break;
+      }
+    }
+
+    function tryReload(){
+      if (reloading || ammo === MAX_AMMO) return;
+      reloading = true;
+      document.getElementById('instructions').textContent = 'Reloading...';
+      setTimeout(()=>{ ammo = MAX_AMMO; reloading=false; document.getElementById('instructions').textContent=''; updateHUD(); }, RELOAD_TIME*1000);
+    }
+
+    function onMouseDown(e){
+      if (!controls.isLocked) return;
+      if (e.button !== 0) return; // left click only
+      if (reloading) return;
+      if (ammo <= 0) { tryReload(); return; }
+      ammo--;
+      shootBullet();
+      updateHUD();
+      if (ammo === 0) tryReload();
+    }
+
+    function shootBullet(){
+      // simple hitscan: ray from camera direction
+      const origin = camera.getWorldPosition(new THREE.Vector3());
+      const dir =
